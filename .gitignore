@@ -1,0 +1,5 @@
+# build output (the .exe is attached to the release)
+build/
+*.exe
+*.mdrtmp
+*.zip
