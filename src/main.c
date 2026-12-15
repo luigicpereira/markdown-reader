@@ -60,6 +60,30 @@ static WNDPROC g_reProc;
 /* theme palette                                                        */
 /* index 0 = light (exact baseline colors), index 1 = dark (GitHub)     */
 /* ------------------------------------------------------------------ */
+/* RTF document color roles = \colortbl slots 1..19 (one semantic source). */
+#define RTF_TEXT 1
+#define RTF_LINK 2
+#define RTF_CODE 3
+#define RTF_CODE_BG 4
+#define RTF_MUTED 5
+#define RTF_BORDER 6
+#define RTF_TABLE_HEAD 7
+#define RTF_HIGHLIGHT 8
+#define RTF_RULE 9
+#define RTF_QUOTE_BAR 10
+#define RTF_GREEN 11
+#define RTF_CODE_INLINE_BG 12
+#define RTF_HEADING 13
+#define RTF_ZEBRA 14
+#define RTF_NOTE 15
+#define RTF_TIP 16
+#define RTF_IMPORTANT 17
+#define RTF_WARNING 18
+#define RTF_CAUTION 19
+#define RTF_ROLE_COUNT 19
+#define RTF_STR_(x) #x
+#define RTF_STR(x) RTF_STR_(x)
+
 typedef struct {
   COLORREF re_bg, re_fg;                                  /* RichEdit canvas / Edit-mode text */
   COLORREF bar_bg, bar_sep;                               /* top + formatting bar, separators */
@@ -72,6 +96,7 @@ typedef struct {
   int pill_hot_bg, pill_hot_bd, pill_sel_bg, pill_sel_bd; /* pill state shade factors */
   COLORREF tool_bg, tool_hot, tool_sel;                   /* formatting toolbar buttons */
   COLORREF tool_bd, tool_bd_hot, tool_fg, mark_bg, clear_x;
+  COLORREF doc[RTF_ROLE_COUNT + 1]; /* document roles; index 0 unused, 1..19 mirror \colortbl */
   int explicit_states;                                    /* 1 = use sel/hot fields, 0 = shade() */
 } Theme;
 
@@ -91,6 +116,16 @@ static const Theme THEMES[2] = {
     .tool_bg = RGB(255, 255, 255), .tool_hot = RGB(236, 241, 247), .tool_sel = RGB(222, 228, 235),
     .tool_bd = RGB(208, 215, 222), .tool_bd_hot = RGB(160, 172, 186),
     .tool_fg = RGB(31, 35, 40), .mark_bg = RGB(255, 226, 110), .clear_x = RGB(207, 34, 46),
+    .doc[RTF_TEXT] = RGB(31, 35, 40), .doc[RTF_LINK] = RGB(9, 105, 218),
+    .doc[RTF_CODE] = RGB(175, 30, 45), .doc[RTF_CODE_BG] = RGB(246, 248, 250),
+    .doc[RTF_MUTED] = RGB(89, 99, 110), .doc[RTF_BORDER] = RGB(208, 215, 222),
+    .doc[RTF_TABLE_HEAD] = RGB(234, 238, 242), .doc[RTF_HIGHLIGHT] = RGB(255, 232, 130),
+    .doc[RTF_RULE] = RGB(200, 206, 214), .doc[RTF_QUOTE_BAR] = RGB(175, 184, 193),
+    .doc[RTF_GREEN] = RGB(26, 127, 55), .doc[RTF_CODE_INLINE_BG] = RGB(239, 241, 243),
+    .doc[RTF_HEADING] = RGB(13, 46, 92), .doc[RTF_ZEBRA] = RGB(248, 250, 251),
+    .doc[RTF_NOTE] = RGB(9, 105, 218), .doc[RTF_TIP] = RGB(26, 127, 55),
+    .doc[RTF_IMPORTANT] = RGB(130, 80, 223), .doc[RTF_WARNING] = RGB(154, 103, 0),
+    .doc[RTF_CAUTION] = RGB(207, 34, 46),
     .explicit_states = 0,
   },
   { /* dark: GitHub Dark Default palette */
@@ -108,6 +143,16 @@ static const Theme THEMES[2] = {
     .tool_bg = RGB(33, 38, 45), .tool_hot = RGB(48, 54, 61), .tool_sel = RGB(40, 46, 54),
     .tool_bd = RGB(48, 54, 61), .tool_bd_hot = RGB(110, 118, 129),
     .tool_fg = RGB(230, 237, 243), .mark_bg = RGB(94, 74, 18), .clear_x = RGB(248, 81, 73),
+    .doc[RTF_TEXT] = RGB(230, 237, 243), .doc[RTF_LINK] = RGB(88, 166, 255),
+    .doc[RTF_CODE] = RGB(255, 123, 114), .doc[RTF_CODE_BG] = RGB(22, 27, 34),
+    .doc[RTF_MUTED] = RGB(139, 148, 158), .doc[RTF_BORDER] = RGB(48, 54, 61),
+    .doc[RTF_TABLE_HEAD] = RGB(28, 33, 40), .doc[RTF_HIGHLIGHT] = RGB(94, 74, 18),
+    .doc[RTF_RULE] = RGB(61, 68, 77), .doc[RTF_QUOTE_BAR] = RGB(72, 79, 88),
+    .doc[RTF_GREEN] = RGB(63, 185, 80), .doc[RTF_CODE_INLINE_BG] = RGB(33, 38, 45),
+    .doc[RTF_HEADING] = RGB(121, 192, 255), .doc[RTF_ZEBRA] = RGB(22, 27, 34),
+    .doc[RTF_NOTE] = RGB(88, 166, 255), .doc[RTF_TIP] = RGB(63, 185, 80),
+    .doc[RTF_IMPORTANT] = RGB(163, 113, 247), .doc[RTF_WARNING] = RGB(210, 153, 34),
+    .doc[RTF_CAUTION] = RGB(248, 81, 73),
     .explicit_states = 1,
   },
 };
@@ -494,7 +539,7 @@ static void link_open(R *r, const wchar_t *url, int un) {
     else if (c == ' ') bs(&r->o, "%20");
     else bch(&r->o, c);
   }
-  bs(&r->o, "\"}}{\\fldrslt{\\ul\\cf2 ");
+  bs(&r->o, "\"}}{\\fldrslt{\\ul\\cf" RTF_STR(RTF_LINK) " ");
   r->inlink++;
 }
 static void link_close(R *r, size_t st, const wchar_t *url, int un) {
@@ -791,9 +836,9 @@ static int try_angle(R *r, const wchar_t *s, int n, int i) {
   static const struct { const wchar_t *n; const char *o; } T[] = {
     { L"b", "{\\b " }, { L"strong", "{\\b " }, { L"i", "{\\i " }, { L"em", "{\\i " }, { L"cite", "{\\i " },
     { L"u", "{\\ul " }, { L"ins", "{\\ul " }, { L"s", "{\\strike " }, { L"del", "{\\strike " }, { L"strike", "{\\strike " },
-    { L"sub", "{\\sub " }, { L"sup", "{\\super " }, { L"mark", "{\\highlight8 " }, { L"small", "{\\fs18 " }, { L"big", "{\\fs28 " },
-    { L"code", "{\\f1\\fs20\\cf3\\highlight12 " }, { L"tt", "{\\f1\\fs20 " }, { L"samp", "{\\f1\\fs20 " },
-    { L"kbd", "{\\f1\\fs19\\b\\highlight12 " }, { L"a", NULL },
+    { L"sub", "{\\sub " }, { L"sup", "{\\super " }, { L"mark", "{\\highlight" RTF_STR(RTF_HIGHLIGHT) " " }, { L"small", "{\\fs18 " }, { L"big", "{\\fs28 " },
+    { L"code", "{\\f1\\fs20\\cf" RTF_STR(RTF_CODE) "\\highlight" RTF_STR(RTF_CODE_INLINE_BG) " " }, { L"tt", "{\\f1\\fs20 " }, { L"samp", "{\\f1\\fs20 " },
+    { L"kbd", "{\\f1\\fs19\\b\\highlight" RTF_STR(RTF_CODE_INLINE_BG) " " }, { L"a", NULL },
   };
   int ti = -1;
   for (int k = 0; k < (int)(sizeof T / sizeof T[0]); k++) if (!wcscmp(name, T[k].n)) { ti = k; break; }
@@ -912,7 +957,7 @@ static void inl(R *r, const wchar_t *s, int n) {
       if (e == i + m) { for (int q = 0; q < m; q++) bch(o, '`'); i += m; continue; }
       int a = i + m, b = e - m;
       if (b - a >= 2 && s[a] == ' ' && s[b - 1] == ' ') { a++; b--; }
-      bs(o, "{\\f1\\fs20\\cf3\\highlight12\\~");
+      bs(o, "{\\f1\\fs20\\cf" RTF_STR(RTF_CODE) "\\highlight" RTF_STR(RTF_CODE_INLINE_BG) "\\~");
       for (int q = a; q < b; q++) bch(o, s[q] == '\n' ? ' ' : s[q]);
       bs(o, "\\~}");
       i = e; continue;
@@ -928,7 +973,7 @@ static void inl(R *r, const wchar_t *s, int n) {
           int f;
           for (f = 0; f < g_foots.n; f++)
             if ((int)wcslen(g_foots.v[f].a) == q - i - 2 && !wcsncmp(g_foots.v[f].a, s + i + 2, (size_t)(q - i - 2))) break;
-          if (f < g_foots.n) { bf(o, "{\\super\\cf2 [%d]}", f + 1); i = q + 1; continue; }
+          if (f < g_foots.n) { bf(o, "{\\super\\cf%d [%d]}", RTF_LINK, f + 1); i = q + 1; continue; }
         }
       }
       if ((nx = try_link(r, s, n, i, 0)) > 0) { i = nx; continue; }
@@ -962,7 +1007,7 @@ static void inl(R *r, const wchar_t *s, int n) {
       break;
     case '=':
       if (i + 2 < n && s[i + 1] == '=' && !issp(s[i + 2])) {
-        if ((nx = emit_pair(r, s, n, i, '=', 2, 0, "{\\highlight8 ")) > 0) { i = nx; continue; }
+        if ((nx = emit_pair(r, s, n, i, '=', 2, 0, "{\\highlight" RTF_STR(RTF_HIGHLIGHT) " ")) > 0) { i = nx; continue; }
         bs(o, "=="); i += 2; continue;
       }
       break;
@@ -1050,7 +1095,7 @@ static void par_start(R *r, int li, int sb, int sa, const char *extra, const cha
   else bf(o, "\\li%d", rel);
   bf(o, "\\sb%d\\sa%d\\sl276\\slmult1", sb, sa);
   if (extra) bs(o, extra);
-  bs(o, r->quote ? "\\f0\\fs22\\cf5 " : "\\f0\\fs22\\cf1 ");
+  bs(o, r->quote ? ("\\f0\\fs22\\cf" RTF_STR(RTF_MUTED) " ") : ("\\f0\\fs22\\cf" RTF_STR(RTF_TEXT) " "));
   if (r->pending) {
     bf(o, "{\\f%d\\cf%d%s ", r->markf, r->markc, r->mark[0] >= 0x2610 && r->mark[0] <= 0x2612 ? "\\fs26" : "");
     bwz(o, r->mark);
@@ -1096,9 +1141,9 @@ static void heading(R *r, int h, const wchar_t *t, int tn, int li) {
   static const int SZ[7] = { 0, 40, 32, 28, 24, 22, 20 };
   static const int SB[7] = { 0, 360, 320, 260, 220, 200, 200 };
   static const int SA[7] = { 0, 160, 140, 100, 80, 60, 60 };
-  const char *cb = (h <= 2 && !r->quote) ? "\\clbrdrb\\brdrs\\brdrw10\\brdrcf6" : NULL;
+  const char *cb = (h <= 2 && !r->quote) ? "\\clbrdrb\\brdrs\\brdrw10\\brdrcf" RTF_STR(RTF_BORDER) : NULL;
   par_start(r, li, SB[h], cb ? 100 : SA[h], "\\keepn", cb);
-  bf(&r->o, "{\\b\\fs%d\\cf%d ", SZ[h], h == 6 ? 5 : 13);
+  bf(&r->o, "{\\b\\fs%d\\cf%d ", SZ[h], h == 6 ? RTF_MUTED : RTF_HEADING);
   size_t st = r->o.n;
   inl(r, t, tn);
   wchar_t pl[512];
@@ -1125,18 +1170,18 @@ static void paragraph(R *r, Sl *L, int cnt, int li) {
 
 static void cell_borders(Buf *o, const char *bg) {
   if (bg) bs(o, bg);
-  bs(o, "\\clbrdrt\\brdrs\\brdrw10\\brdrcf6\\clbrdrl\\brdrs\\brdrw10\\brdrcf6"
-        "\\clbrdrb\\brdrs\\brdrw10\\brdrcf6\\clbrdrr\\brdrs\\brdrw10\\brdrcf6");
+  bs(o, "\\clbrdrt\\brdrs\\brdrw10\\brdrcf" RTF_STR(RTF_BORDER) "\\clbrdrl\\brdrs\\brdrw10\\brdrcf" RTF_STR(RTF_BORDER)
+        "\\clbrdrb\\brdrs\\brdrw10\\brdrcf" RTF_STR(RTF_BORDER) "\\clbrdrr\\brdrs\\brdrw10\\brdrcf" RTF_STR(RTF_BORDER));
 }
 
 static void code_block(R *r, Sl *L, int cnt, int strip, int li) {
   Buf *o = &r->o;
   flush_pending(r, li);
   int left = row_open(r, 1, li, 150, 1);
-  cell_borders(o, "\\clcbpat4");
+  cell_borders(o, "\\clcbpat" RTF_STR(RTF_CODE_BG));
   bf(o, "\\cellx%d", maxi(r->avail, left + 1440));
   prefix_fill(r);
-  bs(o, "\\pard\\intbl\\plain\\sb120\\sa120\\f1\\fs19\\cf1 ");
+  bs(o, "\\pard\\intbl\\plain\\sb120\\sa120\\f1\\fs19\\cf" RTF_STR(RTF_TEXT) " ");
   for (int k = 0; k < cnt; k++) {
     Sl x = L[k];
     int sp = 0;
@@ -1152,7 +1197,7 @@ static void code_block(R *r, Sl *L, int cnt, int strip, int li) {
 static void hr(R *r, int li) {
   flush_pending(r, li);
   int left = row_open(r, 1, li, 0, 1);
-  bf(&r->o, "\\clbrdrb\\brdrs\\brdrw20\\brdrcf9\\cellx%d", maxi(r->avail, left + 1440));
+  bf(&r->o, "\\clbrdrb\\brdrs\\brdrw20\\brdrcf" RTF_STR(RTF_RULE) "\\cellx%d", maxi(r->avail, left + 1440));
   prefix_fill(r);
   bs(&r->o, "\\pard\\intbl\\plain\\sb0\\sa0\\fs6 \\cell\\row\n");
   r->sb_next = 200;
@@ -1184,13 +1229,13 @@ static void table_block(R *r, Sl *L, int cnt, int li) {
     if (ri > 0) r->last_row = 0;          /* rows of the same table: no spacer */
     int x = row_open(r, 1, li, 108, 1);
     for (int c = 0; c < nc; c++) {
-      cell_borders(o, ri == 0 ? "\\clcbpat7" : (body & 1) ? "\\clcbpat14" : NULL);
+      cell_borders(o, ri == 0 ? "\\clcbpat" RTF_STR(RTF_TABLE_HEAD) : (body & 1) ? "\\clcbpat" RTF_STR(RTF_ZEBRA) : NULL);
       x += w[c];
       bf(o, "\\cellx%d", x);
     }
     prefix_fill(r);
     for (int c = 0; c < nc; c++) {
-      bf(o, "\\pard\\intbl\\plain\\%s\\sb60\\sa60\\f0\\fs21\\cf1 ", al[c] == 2 ? "qc" : al[c] == 3 ? "qr" : "ql");
+      bf(o, "\\pard\\intbl\\plain\\%s\\sb60\\sa60\\f0\\fs21\\cf" RTF_STR(RTF_TEXT) " ", al[c] == 2 ? "qc" : al[c] == 3 ? "qr" : "ql");
       if (ri == 0) bs(o, "{\\b ");
       if (c < k) inl(r, cells[c].s, cells[c].n);
       if (ri == 0) bs(o, "}");
@@ -1228,11 +1273,11 @@ static int quote_block(R *r, Sl *L, int n, int i, int li) {
   int lvl = r->quote < 8 ? r->quote : 7;
   int sl = r->qli[lvl], sc = r->qbars[lvl], sq = r->quote;
   r->qli[lvl] = li;
-  r->qbars[lvl] = alert ? 14 + alert : 10;
+  r->qbars[lvl] = alert ? RTF_NOTE + alert - 1 : RTF_QUOTE_BAR;
   r->quote = lvl + 1;
   if (alert) {
     par_start(r, li + QW, 0, 60, NULL, NULL);
-    bf(&r->o, "{\\b\\cf%d ", 14 + alert);
+    bf(&r->o, "{\\b\\cf%d ", RTF_NOTE + alert - 1);
     bwz(&r->o, AL[alert - 1]);
     bs(&r->o, "}");
     par_end(r);
@@ -1289,18 +1334,18 @@ static int list_block(R *r, Sl *L, int n, int i, int li) {
     int cnt = ist[it + 1] - ist[it];
     while (cnt > 0 && blank(IL[cnt - 1])) cnt--;
     wchar_t mk[24];
-    int font = 0, col = 1;
+    int font = 0, col = RTF_TEXT;
     if (m0.ordered) _snwprintf(mk, 24, L"%d%lc", m0.num + it, (wint_t)m0.ch);
     else {
       static const wchar_t B[3] = { 0x2022, 0x25E6, 0x25AA };
-      mk[0] = B[(r->depth - 1) % 3]; mk[1] = 0; font = 2; col = 5;
+      mk[0] = B[(r->depth - 1) % 3]; mk[1] = 0; font = 2; col = RTF_MUTED;
     }
     mk[23] = 0;
     if (cnt > 0) {
       Sl f = IL[0];
       if (f.n >= 3 && f.s[0] == '[' && f.s[2] == ']' && (f.s[1] == ' ' || f.s[1] == 'x' || f.s[1] == 'X') && (f.n == 3 || f.s[3] == ' ')) {
         int chk = f.s[1] != ' ';
-        mk[0] = chk ? 0x2611 : 0x2610; mk[1] = 0; font = 2; col = chk ? 11 : 5;
+        mk[0] = chk ? 0x2611 : 0x2610; mk[1] = 0; font = 2; col = chk ? RTF_GREEN : RTF_MUTED;
         IL[0] = adv(f, f.n > 3 ? 4 : 3);
       }
     }
@@ -1409,47 +1454,12 @@ static const char RTF_HEAD_PRE[] =
   "{\\f2\\fnil\\fcharset0 Segoe UI Symbol;}{\\f3\\fnil\\fcharset0 Segoe UI Emoji;}}"
   "{\\colortbl;";
 
-static const char RTF_COLORS_LIGHT[] =
-  "\\red31\\green35\\blue40;"      /* 1 text */
-  "\\red9\\green105\\blue218;"     /* 2 link */
-  "\\red175\\green30\\blue45;"     /* 3 inline code */
-  "\\red246\\green248\\blue250;"   /* 4 code block background */
-  "\\red89\\green99\\blue110;"     /* 5 muted text / quote */
-  "\\red208\\green215\\blue222;"   /* 6 borders */
-  "\\red234\\green238\\blue242;"   /* 7 table header */
-  "\\red255\\green232\\blue130;"   /* 8 highlight */
-  "\\red200\\green206\\blue214;"   /* 9 horizontal rule */
-  "\\red175\\green184\\blue193;"   /* 10 quote bar */
-  "\\red26\\green127\\blue55;"     /* 11 green (completed task) */
-  "\\red239\\green241\\blue243;"   /* 12 inline code background */
-  "\\red13\\green46\\blue92;"      /* 13 headings */
-  "\\red248\\green250\\blue251;"   /* 14 zebra-striped row */
-  "\\red9\\green105\\blue218;"     /* 15 note */
-  "\\red26\\green127\\blue55;"     /* 16 tip */
-  "\\red130\\green80\\blue223;"    /* 17 important */
-  "\\red154\\green103\\blue0;"     /* 18 warning */
-  "\\red207\\green34\\blue46;";    /* 19 caution */
-
-static const char RTF_COLORS_DARK[] =
-  "\\red230\\green237\\blue243;"   /* 1 text */
-  "\\red88\\green166\\blue255;"    /* 2 link */
-  "\\red255\\green123\\blue114;"   /* 3 inline code */
-  "\\red22\\green27\\blue34;"      /* 4 code block background */
-  "\\red139\\green148\\blue158;"   /* 5 muted text / quote */
-  "\\red48\\green54\\blue61;"      /* 6 borders */
-  "\\red28\\green33\\blue40;"      /* 7 table header */
-  "\\red94\\green74\\blue18;"      /* 8 highlight */
-  "\\red61\\green68\\blue77;"      /* 9 horizontal rule */
-  "\\red72\\green79\\blue88;"      /* 10 quote bar */
-  "\\red63\\green185\\blue80;"     /* 11 green (completed task) */
-  "\\red33\\green38\\blue45;"      /* 12 inline code background */
-  "\\red121\\green192\\blue255;"   /* 13 headings */
-  "\\red22\\green27\\blue34;"      /* 14 zebra-striped row */
-  "\\red88\\green166\\blue255;"    /* 15 note */
-  "\\red63\\green185\\blue80;"     /* 16 tip */
-  "\\red163\\green113\\blue247;"   /* 17 important */
-  "\\red210\\green153\\blue34;"    /* 18 warning */
-  "\\red248\\green81\\blue73;";    /* 19 caution */
+static void rtf_colors(Buf *b, int dark) {
+  const Theme *th = &THEMES[dark ? 1 : 0];
+  for (int r = RTF_TEXT; r <= RTF_CAUTION; r++)
+    bf(b, "\\red%d\\green%d\\blue%d;",
+       GetRValue(th->doc[r]), GetGValue(th->doc[r]), GetBValue(th->doc[r]));
+}
 
 static const char RTF_HEAD_POST[] = "}\\viewkind4\n";
 
@@ -1518,14 +1528,14 @@ static char *md_to_rtf(const wchar_t *src, int avail, int dark, size_t *outlen) 
   r.avail = avail;
   r.at_start = 1;
   bs(&r.o, RTF_HEAD_PRE);
-  bs(&r.o, dark ? RTF_COLORS_DARK : RTF_COLORS_LIGHT);
+  rtf_colors(&r.o, dark);
   bs(&r.o, RTF_HEAD_POST);
   blocks(&r, L, n, 0);
   if (g_foots.n) {
     hr(&r, 0);
     for (int k = 0; k < g_foots.n; k++) {
       par_start(&r, 0, 0, 60, NULL, NULL);
-      bf(&r.o, "{\\fs18 {\\super\\cf2 [%d]} ", k + 1);
+      bf(&r.o, "{\\fs18 {\\super\\cf%d [%d]} ", RTF_LINK, k + 1);
       inl(&r, g_foots.v[k].b, (int)wcslen(g_foots.v[k].b));
       bs(&r.o, "}");
       par_end(&r);
@@ -1542,8 +1552,23 @@ static char *md_to_rtf(const wchar_t *src, int avail, int dark, size_t *outlen) 
 /* file                                                                 */
 /* ------------------------------------------------------------------ */
 #ifdef MDR_TEST
+static wchar_t g_testLog[MAX_PATH];
+static int g_testChecks, g_testFail, g_testSkip;
+
+static void test_log_reset(void) {
+  DWORD n = GetModuleFileNameW(NULL, g_testLog, MAX_PATH);
+  wchar_t *slash = (n > 0 && n < MAX_PATH) ? wcsrchr(g_testLog, L'\\') : NULL;
+  if (slash && (size_t)(slash - g_testLog) + 13 < MAX_PATH)
+    wcscpy(slash + 1, L"mdr_test.log");
+  else
+    wcscpy(g_testLog, L"mdr_test.log");
+  FILE *f = _wfopen(g_testLog, L"w, ccs=UTF-8");   /* truncate once per run */
+  if (f) fclose(f);
+  g_testChecks = g_testFail = g_testSkip = 0;
+}
+
 static void tlog(const wchar_t *fmt, ...) {
-  FILE *f = _wfopen(L"mdr_test.log", L"a, ccs=UTF-8");
+  FILE *f = _wfopen(g_testLog[0] ? g_testLog : L"mdr_test.log", L"a, ccs=UTF-8");
   if (!f) return;
   va_list a; va_start(a, fmt); vfwprintf(f, fmt, a); va_end(a);
   fputwc(L'\n', f); fclose(f);
@@ -1554,7 +1579,12 @@ static void show_err(const wchar_t *fmt, const wchar_t *arg) {
   wchar_t msg[PATHMAX + 256];
   _snwprintf(msg, PATHMAX + 256, fmt, arg);
   msg[PATHMAX + 255] = 0;
+#ifdef MDR_TEST
+  tlog(L"error: %ls", msg);
+  g_testFail++;
+#else
   MessageBoxW(g_wnd, msg, APP_NAME, MB_ICONERROR);
+#endif
 }
 
 static wchar_t *decode_text(const unsigned char *b, DWORD n, int *enc, int *crlf) {
@@ -3002,11 +3032,25 @@ static void maybe_rerender(void) {
 }
 
 #ifdef MDR_TEST
-static void tpass(const wchar_t *name, int ok) { tlog(L"theme: %ls %ls", name, ok ? L"PASS" : L"FAIL"); }
+static void tpass(const wchar_t *name, int ok) {
+  g_testChecks++;
+  if (!ok) g_testFail++;
+  tlog(L"theme: %ls %ls", name, ok ? L"PASS" : L"FAIL");
+}
+
+static void tskip(const wchar_t *name, const wchar_t *why) {
+  g_testChecks++;
+  g_testSkip++;
+  tlog(L"theme: %ls SKIP (%ls)", name, why);
+}
 
 static int rtf_braces_ok(const char *s) {
   int d = 0;
   for (const char *p = s; *p; p++) {
+    if (*p == '\\') {          /* consume the escaped character/control symbol */
+      if (p[1]) p++;
+      continue;
+    }
     if (*p == '{') d++;
     else if (*p == '}' && --d < 0) return 0;
   }
@@ -3036,6 +3080,31 @@ static void run_theme_test(void) {
   if (ok) ok = strstr(rd, "\\red94\\green74\\blue18;") != NULL;
   if (ok) ok = rtf_braces_ok(rl) && rtf_braces_ok(rd);
   tpass(L"rtf-colortbl", ok);
+
+  /* 1b. one palette source: shared chrome/document roles agree; emitted \colortbl mirrors doc[] */
+  {
+    int parity = 1, fidelity = 1;
+    for (int t = 0; t < 2; t++) {
+      const Theme *th = &THEMES[t];
+      parity = parity && th->re_fg == th->doc[RTF_TEXT];
+      parity = parity && th->bar_bg == th->doc[RTF_CODE_BG];
+      parity = parity && th->bar_sep == th->doc[RTF_BORDER];
+      parity = parity && th->neu_bd == th->doc[RTF_BORDER];
+      parity = parity && th->tool_bd == th->doc[RTF_BORDER];
+      parity = parity && th->clear_x == th->doc[RTF_CAUTION];
+      Buf eb = {0};
+      bs(&eb, RTF_HEAD_PRE);
+      rtf_colors(&eb, t);
+      bs(&eb, RTF_HEAD_POST);
+      char *rtf = t ? rd : rl;
+      size_t rn = t ? nd : nl;
+      if (!rtf || eb.n > rn || memcmp(rtf, eb.p, eb.n)) fidelity = 0;
+      free(eb.p);
+    }
+    tpass(L"rtf-palette-parity", parity);
+    tpass(L"rtf-colortbl-fidelity", fidelity);
+  }
+
   free(rl);
   free(rd);
 
@@ -3048,7 +3117,7 @@ static void run_theme_test(void) {
     ok = g_dark != was && !wcscmp(btn, g_dark ? L"Light" : L"Dark");
     ok = ok && g_links.n == links && g_heads.n == heads;
     tpass(L"view-toggle", ok);
-  } else tlog(L"theme: view-toggle SKIP (edit mode)");
+  } else tskip(L"view-toggle", L"edit mode");
 
   /* 3. edit-mode toggle: default text color, dirty state, undo stack */
   if (!g_edit) enter_edit();
@@ -3107,6 +3176,18 @@ static void run_theme_test(void) {
   g_themeOverride = 0;
   g_dark = system_is_dark();
   apply_theme(1);
+
+  /* 6. escape-aware brace counting: literal braces and escaped backslashes are not structural */
+  {
+    int esc = rtf_braces_ok("\\\\{x}") && rtf_braces_ok("\\{\\}");
+    size_t n = 0;
+    char *r = md_to_rtf(L"literal { brace } and \\\\{ pair", 8000, 0, &n);
+    int literal = r && strstr(r, "\\{") && strstr(r, "\\}") && rtf_braces_ok(r);
+    free(r);
+    tpass(L"rtf-braces-escaped", esc);
+    tpass(L"rtf-braces-literal", literal);
+    tpass(L"rtf-braces-unbalanced", !rtf_braces_ok("{\\rtf1 {x}") && !rtf_braces_ok("}"));
+  }
 }
 
 static void run_test(void) {
@@ -3130,7 +3211,13 @@ static void run_test(void) {
     SendMessageW(g_re, WM_LBUTTONUP, 0, xy);
   }
   run_theme_test();
+#ifdef MDR_TEST_FAIL_PROBE
+  tpass(L"failure-probe", 0);   /* intentional: proves a failing check yields a non-zero exit */
+#endif
+  tlog(L"summary: checks=%d pass=%d fail=%d skip=%d",
+       g_testChecks, g_testChecks - g_testFail - g_testSkip, g_testFail, g_testSkip);
   tlog(L"--- end");
+  PostQuitMessage((g_testFail || g_testSkip || g_testChecks == 0) ? 1 : 0);
 }
 #endif
 
@@ -3314,6 +3401,14 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show) {
 
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+#ifdef MDR_TEST
+  test_log_reset();                /* truncate before any log line */
+  if (argc < 2) {
+    tlog(L"error: MDR_TEST requires a Markdown file argument");
+    LocalFree(argv);
+    return 2;
+  }
+#endif
   ShowWindow(h, show);
   UpdateWindow(h);
   /* with a file: opens formatted; without one: opens straight in edit mode */
