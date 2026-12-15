@@ -36,7 +36,9 @@ One ~110 KB executable. No installer, no runtime, no dependencies.
 - **Edit mode**: edit the raw Markdown with a formatting toolbar (bold, italic, strikethrough, highlight, code,
   headings, lists, task lists, quotes, links, code blocks and *clear formatting*).
 - Clickable links, including `#heading` anchors and links to other `.md` files, which open in the same window.
-- Drag and drop files onto the window, `Ctrl+O` to open, `Ctrl+S` to save, and `Ctrl` + mouse wheel to zoom.
+- Drag and drop files onto the window, `Ctrl+O` to open, `Ctrl+S` to save, `Ctrl+Shift+D` to toggle the theme, and
+  `Ctrl` + mouse wheel to zoom.
+- **Light and dark themes**: follows the Windows app theme automatically, with a manual **Dark** / **Light** toggle.
 - Keeps the file's original encoding (UTF-8, UTF-8 BOM, UTF-16, ANSI) and line endings when saving.
 
 **Supported Markdown:** headings (ATX and Setext), bold, italic, strikethrough, `==highlight==`, `~sub~`, `^sup^`,
@@ -66,7 +68,7 @@ See [`example/example.md`](example/example.md) for a tour of everything it can r
 
 | | |
 |---|---|
-| **Language** | C (C99), about 3,000 lines in a single file |
+| **Language** | C (C99), about 3,300 lines in a single file |
 | **UI** | Native Win32 API with the built-in RichEdit control (`Msftedit.dll`) |
 | **Rendering** | Custom Markdown → RTF converter, no third-party libraries |
 | **Toolchain** | GCC / MinGW-w64, statically linked |

@@ -18,6 +18,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <commctrl.h>
+#include <winreg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,24 +33,86 @@
 
 #define APP_NAME L"Markdown Reader"
 #define PATHMAX 2048
-enum { ID_TOGGLE = 101, ID_OPEN, ID_SAVE, ID_EDIT = 200 };
+enum { ID_TOGGLE = 101, ID_OPEN, ID_SAVE, ID_THEME, ID_EDIT = 200 };
 enum { ENC_UTF8, ENC_UTF8BOM, ENC_UTF16, ENC_ANSI };
 
 /* ------------------------------------------------------------------ */
 /* global state                                                         */
 /* ------------------------------------------------------------------ */
 static HINSTANCE g_inst;
-static HWND g_wnd, g_re, g_btnToggle, g_btnOpen, g_btnSave;
+static HWND g_wnd, g_re, g_btnToggle, g_btnOpen, g_btnSave, g_btnTheme, g_tip;
 static HFONT g_fUi, g_fBold, g_fIcon, g_fSmall;
 static int g_dpi = 96;
 static wchar_t g_path[PATHMAX], g_dir[PATHMAX];
 static wchar_t *g_src;              /* Markdown text (lines separated by \n) */
 static int g_edit, g_dirty, g_loading, g_crlf = 1, g_enc = ENC_UTF8;
 static int g_widthdep, g_renderW, g_inSizeMove, g_wasMax;
+static int g_dark, g_themeOverride; /* current theme (1 = dark); manual toggle wins over the OS */
 static WNDPROC g_reProc;
 #ifndef SES_HIDEGRIDLINES
 #define SES_HIDEGRIDLINES 0x00020000
 #endif
+#ifndef EM_GETUNDONAME
+#define EM_GETUNDONAME (WM_USER + 86)
+#endif
+
+/* ------------------------------------------------------------------ */
+/* theme palette                                                        */
+/* index 0 = light (exact baseline colors), index 1 = dark (GitHub)     */
+/* ------------------------------------------------------------------ */
+typedef struct {
+  COLORREF re_bg, re_fg;                                  /* RichEdit canvas / Edit-mode text */
+  COLORREF bar_bg, bar_sep;                               /* top + formatting bar, separators */
+  COLORREF neu_bg, neu_hot_bg, neu_sel_bg;                /* neutral buttons (Theme, Open, clean Save) */
+  COLORREF neu_bd, neu_hot_bd, neu_sel_bd, neu_fg, neu_hint;
+  COLORREF save_bg, save_hot_bg, save_sel_bg;             /* dirty Save button */
+  COLORREF save_bd, save_hot_bd, save_sel_bd, save_fg, save_hint;
+  COLORREF edit_bg, edit_bd, edit_fg;                     /* ID_TOGGLE pill, edit mode */
+  COLORREF view_bg, view_bd, view_fg;                     /* ID_TOGGLE pill, view mode */
+  int pill_hot_bg, pill_hot_bd, pill_sel_bg, pill_sel_bd; /* pill state shade factors */
+  COLORREF tool_bg, tool_hot, tool_sel;                   /* formatting toolbar buttons */
+  COLORREF tool_bd, tool_bd_hot, tool_fg, mark_bg, clear_x;
+  int explicit_states;                                    /* 1 = use sel/hot fields, 0 = shade() */
+} Theme;
+
+static const Theme THEMES[2] = {
+  { /* light: exact baseline colors; colored-button hover/press stays shade()-derived */
+    .re_bg = RGB(255, 255, 255), .re_fg = RGB(31, 35, 40),
+    .bar_bg = RGB(246, 248, 250), .bar_sep = RGB(208, 215, 222),
+    .neu_bg = RGB(255, 255, 255), .neu_hot_bg = RGB(240, 244, 248), .neu_sel_bg = RGB(255, 255, 255),
+    .neu_bd = RGB(208, 215, 222), .neu_hot_bd = RGB(175, 184, 193), .neu_sel_bd = RGB(208, 215, 222),
+    .neu_fg = RGB(31, 35, 40), .neu_hint = RGB(110, 119, 129),
+    .save_bg = RGB(9, 105, 218), .save_hot_bg = RGB(9, 105, 218), .save_sel_bg = RGB(9, 105, 218),
+    .save_bd = RGB(9, 105, 218), .save_hot_bd = RGB(9, 105, 218), .save_sel_bd = RGB(9, 105, 218),
+    .save_fg = RGB(255, 255, 255), .save_hint = RGB(205, 225, 250),
+    .edit_bg = RGB(201, 223, 252), .edit_bd = RGB(143, 182, 238), .edit_fg = RGB(22, 76, 155),
+    .view_bg = RGB(196, 235, 207), .view_bd = RGB(140, 204, 160), .view_fg = RGB(22, 100, 50),
+    .pill_hot_bg = 93, .pill_hot_bd = 90, .pill_sel_bg = 88, .pill_sel_bd = 85,
+    .tool_bg = RGB(255, 255, 255), .tool_hot = RGB(236, 241, 247), .tool_sel = RGB(222, 228, 235),
+    .tool_bd = RGB(208, 215, 222), .tool_bd_hot = RGB(160, 172, 186),
+    .tool_fg = RGB(31, 35, 40), .mark_bg = RGB(255, 226, 110), .clear_x = RGB(207, 34, 46),
+    .explicit_states = 0,
+  },
+  { /* dark: GitHub Dark Default palette */
+    .re_bg = RGB(13, 17, 23), .re_fg = RGB(230, 237, 243),
+    .bar_bg = RGB(22, 27, 34), .bar_sep = RGB(48, 54, 61),
+    .neu_bg = RGB(33, 38, 45), .neu_hot_bg = RGB(48, 54, 61), .neu_sel_bg = RGB(40, 46, 54),
+    .neu_bd = RGB(48, 54, 61), .neu_hot_bd = RGB(110, 118, 129), .neu_sel_bd = RGB(139, 148, 158),
+    .neu_fg = RGB(230, 237, 243), .neu_hint = RGB(139, 148, 158),
+    .save_bg = RGB(31, 111, 235), .save_hot_bg = RGB(56, 139, 253), .save_sel_bg = RGB(23, 92, 200),
+    .save_bd = RGB(56, 139, 253), .save_hot_bd = RGB(88, 166, 255), .save_sel_bd = RGB(56, 139, 253),
+    .save_fg = RGB(255, 255, 255), .save_hint = RGB(201, 225, 255),
+    .edit_bg = RGB(24, 48, 82), .edit_bd = RGB(56, 139, 253), .edit_fg = RGB(121, 192, 255),
+    .view_bg = RGB(20, 54, 35), .view_bd = RGB(46, 160, 67), .view_fg = RGB(86, 211, 100),
+    .pill_hot_bg = 125, .pill_hot_bd = 115, .pill_sel_bg = 85, .pill_sel_bd = 85,
+    .tool_bg = RGB(33, 38, 45), .tool_hot = RGB(48, 54, 61), .tool_sel = RGB(40, 46, 54),
+    .tool_bd = RGB(48, 54, 61), .tool_bd_hot = RGB(110, 118, 129),
+    .tool_fg = RGB(230, 237, 243), .mark_bg = RGB(94, 74, 18), .clear_x = RGB(248, 81, 73),
+    .explicit_states = 1,
+  },
+};
+
+static const Theme *theme(void) { return &THEMES[g_dark ? 1 : 0]; }
 
 #define S(x) MulDiv((x), g_dpi, 96)
 #define BAR_H 52
@@ -1340,11 +1403,13 @@ static void blocks(R *r, Sl *L, int n, int li) {
   }
 }
 
-static const char RTF_HEAD[] =
+static const char RTF_HEAD_PRE[] =
   "{\\rtf1\\ansi\\ansicpg1252\\deff0\\uc1"
   "{\\fonttbl{\\f0\\fswiss\\fcharset0 Segoe UI;}{\\f1\\fmodern\\fcharset0 Consolas;}"
   "{\\f2\\fnil\\fcharset0 Segoe UI Symbol;}{\\f3\\fnil\\fcharset0 Segoe UI Emoji;}}"
-  "{\\colortbl;"
+  "{\\colortbl;";
+
+static const char RTF_COLORS_LIGHT[] =
   "\\red31\\green35\\blue40;"      /* 1 text */
   "\\red9\\green105\\blue218;"     /* 2 link */
   "\\red175\\green30\\blue45;"     /* 3 inline code */
@@ -1363,10 +1428,32 @@ static const char RTF_HEAD[] =
   "\\red26\\green127\\blue55;"     /* 16 tip */
   "\\red130\\green80\\blue223;"    /* 17 important */
   "\\red154\\green103\\blue0;"     /* 18 warning */
-  "\\red207\\green34\\blue46;"     /* 19 caution */
-  "}\\viewkind4\n";
+  "\\red207\\green34\\blue46;";    /* 19 caution */
 
-static char *md_to_rtf(const wchar_t *src, int avail, size_t *outlen) {
+static const char RTF_COLORS_DARK[] =
+  "\\red230\\green237\\blue243;"   /* 1 text */
+  "\\red88\\green166\\blue255;"    /* 2 link */
+  "\\red255\\green123\\blue114;"   /* 3 inline code */
+  "\\red22\\green27\\blue34;"      /* 4 code block background */
+  "\\red139\\green148\\blue158;"   /* 5 muted text / quote */
+  "\\red48\\green54\\blue61;"      /* 6 borders */
+  "\\red28\\green33\\blue40;"      /* 7 table header */
+  "\\red94\\green74\\blue18;"      /* 8 highlight */
+  "\\red61\\green68\\blue77;"      /* 9 horizontal rule */
+  "\\red72\\green79\\blue88;"      /* 10 quote bar */
+  "\\red63\\green185\\blue80;"     /* 11 green (completed task) */
+  "\\red33\\green38\\blue45;"      /* 12 inline code background */
+  "\\red121\\green192\\blue255;"   /* 13 headings */
+  "\\red22\\green27\\blue34;"      /* 14 zebra-striped row */
+  "\\red88\\green166\\blue255;"    /* 15 note */
+  "\\red63\\green185\\blue80;"     /* 16 tip */
+  "\\red163\\green113\\blue247;"   /* 17 important */
+  "\\red210\\green153\\blue34;"    /* 18 warning */
+  "\\red248\\green81\\blue73;";    /* 19 caution */
+
+static const char RTF_HEAD_POST[] = "}\\viewkind4\n";
+
+static char *md_to_rtf(const wchar_t *src, int avail, int dark, size_t *outlen) {
   WBuf t = {0};
   int col = 0;
   wput(&t, L"", 0);
@@ -1430,7 +1517,9 @@ static char *md_to_rtf(const wchar_t *src, int avail, size_t *outlen) {
   memset(&r, 0, sizeof r);
   r.avail = avail;
   r.at_start = 1;
-  bs(&r.o, RTF_HEAD);
+  bs(&r.o, RTF_HEAD_PRE);
+  bs(&r.o, dark ? RTF_COLORS_DARK : RTF_COLORS_LIGHT);
+  bs(&r.o, RTF_HEAD_POST);
   blocks(&r, L, n, 0);
   if (g_foots.n) {
     hr(&r, 0);
@@ -1670,7 +1759,7 @@ static void render_view(int keepScroll) {
   SendMessageW(g_re, EM_GETZOOM, (WPARAM)&zn, (LPARAM)&zd);
   const wchar_t *src = g_src ? g_src : L"";
   size_t len = 0;
-  char *rtf = md_to_rtf(src, calc_avail(), &len);
+  char *rtf = md_to_rtf(src, calc_avail(), g_dark, &len);
   g_widthdep = 1;
   g_renderW = re_width();
   g_loading = 1;
@@ -1713,7 +1802,7 @@ static void enter_edit(void) {
   cf.dwMask = CFM_FACE | CFM_SIZE | CFM_COLOR | CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE | CFM_STRIKEOUT | CFM_BACKCOLOR | CFM_LINK | CFM_CHARSET;
   cf.dwEffects = CFE_AUTOBACKCOLOR;
   cf.yHeight = 220;
-  cf.crTextColor = RGB(31, 35, 40);
+  cf.crTextColor = theme()->re_fg;
   cf.bCharSet = DEFAULT_CHARSET;
   wcscpy(cf.szFaceName, L"Consolas");
   SendMessageW(g_re, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf);
@@ -1761,6 +1850,80 @@ static void toggle_mode(void) {
   else { enter_edit(); SetFocus(NULL); }   /* recreates the text caret */
   SetFocus(g_re);
 }
+
+/* ------------------------------------------------------------------ */
+/* theme                                                                */
+/* ------------------------------------------------------------------ */
+/* Windows preference: AppsUseLightTheme == 0 means dark. */
+static int system_is_dark(void) {
+  HKEY k;
+  DWORD val = 1, sz = sizeof val, type = 0;
+  LSTATUS st;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                    0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+  st = RegQueryValueExW(k, L"AppsUseLightTheme", NULL, &type, (LPBYTE)&val, &sz);
+  RegCloseKey(k);
+  if (st != ERROR_SUCCESS || type != REG_DWORD) return 0;
+  return val == 0;
+}
+
+/* Dark title bar. dwmapi is resolved dynamically so the binary keeps zero non-OS dependencies. */
+static void set_titlebar_dark(HWND h, int dark) {
+  typedef HRESULT (WINAPI *DwmSetAttr)(HWND, DWORD, LPCVOID, DWORD);
+  static DwmSetAttr fn;
+  static int tried;
+  if (!tried) { HMODULE m; tried = 1; m = LoadLibraryW(L"dwmapi.dll"); if (m) fn = (DwmSetAttr)GetProcAddress(m, "DwmSetWindowAttribute"); }
+  if (fn) {
+    BOOL v = dark ? TRUE : FALSE;
+    if (FAILED(fn(h, 20, &v, sizeof v))) fn(h, 19, &v, sizeof v);   /* pre-20H1 builds use attribute 19 */
+  }
+  if (IsWindowVisible(h))
+    SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/* Scrollbar / tooltip visual style. NULL restores the default light style; "" would disable theming. */
+static void set_ctrl_theme(HWND h, const wchar_t *subApp) {
+  typedef HRESULT (WINAPI *SetWndTheme)(HWND, LPCWSTR, LPCWSTR);
+  static SetWndTheme fn;
+  static int tried;
+  if (!h) return;
+  if (!tried) { HMODULE m; tried = 1; m = LoadLibraryW(L"uxtheme.dll"); if (m) fn = (SetWndTheme)GetProcAddress(m, "SetWindowTheme"); }
+  if (!fn) return;
+  fn(h, subApp, NULL);
+  SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/* Applies the current theme to the whole window. updateContent re-styles the document itself. */
+static void apply_theme(int updateContent) {
+  const Theme *th = theme();
+  const wchar_t *sub = g_dark ? L"DarkMode_Explorer" : NULL;
+  set_titlebar_dark(g_wnd, g_dark);
+  set_ctrl_theme(g_re, sub);
+  set_ctrl_theme(g_tip, sub);
+  if (g_btnTheme) SetWindowTextW(g_btnTheme, g_dark ? L"Light" : L"Dark");
+  SendMessageW(g_re, EM_SETBKGNDCOLOR, 0, th->re_bg);
+  if (updateContent) {
+    if (!g_edit) render_view(1);
+    else {                                    /* recolor in place: text, selection, scroll and undo survive */
+      LRESULT wasMod = SendMessageW(g_re, EM_GETMODIFY, 0, 0);
+      int prevLoad = g_loading;
+      CHARFORMAT2W cf;
+      g_loading = 1;
+      memset(&cf, 0, sizeof cf);
+      cf.cbSize = sizeof cf;
+      cf.dwMask = CFM_COLOR | CFM_BACKCOLOR;
+      cf.dwEffects = CFE_AUTOBACKCOLOR;
+      cf.crTextColor = th->re_fg;
+      SendMessageW(g_re, EM_SETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf);
+      SendMessageW(g_re, EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf);
+      SendMessageW(g_re, EM_SETMODIFY, wasMod ? TRUE : FALSE, 0);
+      g_loading = prevLoad;
+    }
+  }
+  RedrawWindow(g_wnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+}
+
+static void toggle_theme(void) { g_themeOverride = 1; g_dark = !g_dark; apply_theme(1); }
 
 static int load_file(const wchar_t *path) {
   DWORD n = 0;
@@ -1981,7 +2144,13 @@ static HFONT mkfontx(int pt10, int weight, int italic, int strike, const wchar_t
 }
 static HFONT mkfont(int pt10, int weight, const wchar_t *face) { return mkfontx(pt10, weight, 0, 0, face); }
 
-static COLORREF shade(COLORREF c, int pct) { return RGB(GetRValue(c) * pct / 100, GetGValue(c) * pct / 100, GetBValue(c) * pct / 100); }
+static COLORREF shade(COLORREF c, int pct) {
+  int r = GetRValue(c) * pct / 100, g = GetGValue(c) * pct / 100, b = GetBValue(c) * pct / 100;
+  if (r > 255) r = 255;
+  if (g > 255) g = 255;
+  if (b > 255) b = 255;
+  return RGB(r, g, b);
+}
 
 /* hover effect: the button under the cursor is redrawn highlighted */
 static HWND g_hot;
@@ -2010,8 +2179,6 @@ static LRESULT CALLBACK btn_proc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id
   }
   return DefSubclassProc(h, m, w, l);
 }
-
-#define BAR_BG RGB(246, 248, 250)
 
 /* ------------------------------------------------------------------ */
 /* formatting bar (edit mode only)                                      */
@@ -2053,16 +2220,17 @@ static void tools_show(int show) {
 
 static void draw_tool(const DRAWITEMSTRUCT *d) {
   const Tool *t = NULL;
+  const Theme *th = theme();
   for (int k = 0; k < NTOOLS; k++) if (TOOLS[k].id == (int)d->CtlID) t = &TOOLS[k];
   if (!t) return;
   HDC dc = d->hDC;
   RECT r = d->rcItem;
-  HBRUSH bb = CreateSolidBrush(BAR_BG);
+  HBRUSH bb = CreateSolidBrush(th->bar_bg);
   FillRect(dc, &r, bb);
   DeleteObject(bb);
   int hot = d->hwndItem == g_hot;
-  HBRUSH br = CreateSolidBrush((d->itemState & ODS_SELECTED) ? RGB(222, 228, 235) : hot ? RGB(236, 241, 247) : RGB(255, 255, 255));
-  HPEN pen = CreatePen(PS_SOLID, 1, hot ? RGB(160, 172, 186) : RGB(208, 215, 222));
+  HBRUSH br = CreateSolidBrush((d->itemState & ODS_SELECTED) ? th->tool_sel : hot ? th->tool_hot : th->tool_bg);
+  HPEN pen = CreatePen(PS_SOLID, 1, hot ? th->tool_bd_hot : th->tool_bd);
   HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
   RoundRect(dc, r.left, r.top, r.right, r.bottom, S(6), S(6));
   SelectObject(dc, ob); SelectObject(dc, op);
@@ -2070,7 +2238,7 @@ static void draw_tool(const DRAWITEMSTRUCT *d) {
   if (t->id == ID_F_MARK) {
     RECT m = r;
     InflateRect(&m, -S(7), -S(7));
-    HBRUSH y = CreateSolidBrush(RGB(255, 226, 110));
+    HBRUSH y = CreateSolidBrush(th->mark_bg);
     FillRect(dc, &m, y);
     DeleteObject(y);
   }
@@ -2082,14 +2250,14 @@ static void draw_tool(const DRAWITEMSTRUCT *d) {
   }
   SelectObject(dc, f);
   SetBkMode(dc, TRANSPARENT);
-  SetTextColor(dc, RGB(31, 35, 40));
+  SetTextColor(dc, th->tool_fg);
   if (t->id == ID_F_CLEAR) {                  /* "T" icon with a red x in the corner */
     RECT tr = r;
     tr.right -= S(6);
     DrawTextW(dc, lab, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     RECT xr = { r.left + S(19), r.top + S(11), r.right - S(3), r.bottom - S(2) };
     SelectObject(dc, g_fBold);
-    SetTextColor(dc, RGB(207, 34, 46));
+    SetTextColor(dc, th->clear_x);
     DrawTextW(dc, L"×", 1, &xr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     return;
   }
@@ -2704,32 +2872,45 @@ static void apply_tool(int id) {
 }
 
 static void draw_button(const DRAWITEMSTRUCT *d) {
+  const Theme *th = theme();
   HDC dc = d->hDC;
   RECT r = d->rcItem;
-  COLORREF bg, fg, border;
-  const wchar_t *icon, *label, *hint = NULL;
+  COLORREF bg = 0, fg = 0, border = 0;
+  const wchar_t *icon = L"", *label = L"", *hint = NULL;
   HFONT lf = g_fUi;
-  int hot = d->hwndItem == g_hot, white = 0;
+  int hot = d->hwndItem == g_hot, pressed = (d->itemState & ODS_SELECTED) != 0, dirty_save = 0;
   if (d->CtlID == ID_TOGGLE) {
     /* shows the current mode (pastel colors); clicking switches to the other one */
-    if (g_edit) { bg = RGB(201, 223, 252); border = RGB(143, 182, 238); fg = RGB(22, 76, 155); icon = L"\uE70F"; label = L"Edit"; }
-    else { bg = RGB(196, 235, 207); border = RGB(140, 204, 160); fg = RGB(22, 100, 50); icon = L"\uE890"; label = L"View"; }
+    if (g_edit) { bg = th->edit_bg; border = th->edit_bd; fg = th->edit_fg; icon = L"\uE70F"; label = L"Edit"; }
+    else { bg = th->view_bg; border = th->view_bd; fg = th->view_fg; icon = L"\uE890"; label = L"View"; }
+    if (hot) { bg = shade(bg, th->pill_hot_bg); border = shade(border, th->pill_hot_bd); }
+    if (pressed) { bg = shade(bg, th->pill_sel_bg); border = shade(border, th->pill_sel_bd); }
     lf = g_fBold;
-  } else if (d->CtlID == ID_OPEN) {
-    white = 1;
-    icon = L"\uE8E5"; label = L"Open"; hint = L"Ctrl+O";
   } else {
-    if (g_dirty) { bg = RGB(9, 105, 218); fg = RGB(255, 255, 255); border = bg; }
-    else white = 1;
-    icon = L"\uE74E"; label = L"Save"; hint = L"Ctrl+S";
+    if (d->CtlID == ID_THEME) { icon = g_dark ? L"\uE706" : L"\uE708"; label = g_dark ? L"Light" : L"Dark"; }
+    else if (d->CtlID == ID_OPEN) { icon = L"\uE8E5"; label = L"Open"; hint = L"Ctrl+O"; }
+    else { icon = L"\uE74E"; label = L"Save"; hint = L"Ctrl+S"; dirty_save = g_dirty; }
+    if (dirty_save) {
+      bg = th->save_bg; border = th->save_bd; fg = th->save_fg;
+      if (hot) {
+        if (th->explicit_states) { bg = th->save_hot_bg; border = th->save_hot_bd; }
+        else { bg = shade(bg, 93); border = shade(border, 90); }
+      }
+      if (pressed) {
+        if (th->explicit_states) { bg = th->save_sel_bg; border = th->save_sel_bd; }
+        else { bg = shade(bg, 88); border = shade(border, 85); }
+      }
+    } else {
+      bg = hot ? th->neu_hot_bg : th->neu_bg;
+      border = hot ? th->neu_hot_bd : th->neu_bd;
+      fg = th->neu_fg;
+      if (pressed) {
+        if (th->explicit_states) { bg = th->neu_sel_bg; border = th->neu_sel_bd; }
+        else { bg = shade(bg, 94); border = shade(border, 85); }
+      }
+    }
   }
-  if (white) {
-    bg = hot ? RGB(240, 244, 248) : RGB(255, 255, 255);
-    border = hot ? RGB(175, 184, 193) : RGB(208, 215, 222);
-    fg = RGB(31, 35, 40);
-  } else if (hot) { bg = shade(bg, 93); border = shade(border, 90); }
-  if (d->itemState & ODS_SELECTED) { bg = shade(bg, white ? 94 : 88); border = shade(border, 85); }
-  HBRUSH bb = CreateSolidBrush(BAR_BG);
+  HBRUSH bb = CreateSolidBrush(th->bar_bg);
   FillRect(dc, &r, bb);
   DeleteObject(bb);
   HBRUSH br = CreateSolidBrush(bg);
@@ -2753,22 +2934,23 @@ static void draw_button(const DRAWITEMSTRUCT *d) {
   TextOutW(dc, x, cy - sl.cy / 2, label, ll);
   if (hl) {   /* shortcut in a lighter shade next to the label */
     x += sl.cx + hgap;
-    SetTextColor(dc, white ? RGB(110, 119, 129) : RGB(205, 225, 250));
+    SetTextColor(dc, dirty_save ? th->save_hint : th->neu_hint);
     SelectObject(dc, g_fSmall);
     TextOutW(dc, x, cy - sh.cy / 2, hint, hl);
   }
 }
 
 static void paint_bar(HWND h) {
+  const Theme *th = theme();
   PAINTSTRUCT ps;
   HDC dc = BeginPaint(h, &ps);
   RECT rc;
   GetClientRect(h, &rc);
   rc.bottom = S(BAR_H) + (g_edit ? S(TB_H) : 0);
-  HBRUSH b = CreateSolidBrush(BAR_BG);
+  HBRUSH b = CreateSolidBrush(th->bar_bg);
   FillRect(dc, &rc, b);
   DeleteObject(b);
-  b = CreateSolidBrush(RGB(208, 215, 222));
+  b = CreateSolidBrush(th->bar_sep);
   RECT ln = rc;
   ln.top = rc.bottom - 1;
   FillRect(dc, &ln, b);
@@ -2788,7 +2970,12 @@ static void layout(void) {
   int bh = S(BAR_H), bt = S(BTN_H), y = (bh - bt) / 2, x = S(10);
   MoveWindow(g_btnToggle, x, y, S(132), bt, TRUE); x += S(132) + S(12);
   MoveWindow(g_btnOpen, x, y, S(150), bt, TRUE); x += S(150) + S(8);
-  MoveWindow(g_btnSave, x, y, S(150), bt, TRUE);
+  MoveWindow(g_btnSave, x, y, S(150), bt, TRUE); x += S(150) + S(8);
+  {                                           /* theme toggle: right-aligned, never overlapping Save */
+    int tw = S(104), tx = rc.right - S(10) - tw;
+    if (tx < x) tx = x;
+    MoveWindow(g_btnTheme, tx, y, tw, bt, TRUE);
+  }
   int top = bh;
   if (g_edit) {                               /* second row: formatting bar */
     int ty = bh + (S(TB_H) - S(TOOL_H)) / 2, grp = 0;
@@ -2815,6 +3002,113 @@ static void maybe_rerender(void) {
 }
 
 #ifdef MDR_TEST
+static void tpass(const wchar_t *name, int ok) { tlog(L"theme: %ls %ls", name, ok ? L"PASS" : L"FAIL"); }
+
+static int rtf_braces_ok(const char *s) {
+  int d = 0;
+  for (const char *p = s; *p; p++) {
+    if (*p == '{') d++;
+    else if (*p == '}' && --d < 0) return 0;
+  }
+  return d == 0;
+}
+
+static COLORREF re_default_color(void) {
+  CHARFORMAT2W cf;
+  memset(&cf, 0, sizeof cf);
+  cf.cbSize = sizeof cf;
+  SendMessageW(g_re, EM_GETCHARFORMAT, SCF_DEFAULT, (LPARAM)&cf);
+  return cf.crTextColor;
+}
+
+static void run_theme_test(void) {
+  size_t nl = 0, nd = 0;
+  char *rl, *rd;
+  int ok;
+
+  /* 1. light/dark RTF color tables: same source, distinct palettes, balanced braces */
+  rl = md_to_rtf(g_src, 8000, 0, &nl);
+  rd = md_to_rtf(g_src, 8000, 1, &nd);
+  ok = rl && rd;
+  if (ok) ok = strstr(rl, "\\red31\\green35\\blue40;") != NULL;
+  if (ok) ok = !strstr(rl, "\\red230\\green237\\blue243;");
+  if (ok) ok = strstr(rd, "\\red230\\green237\\blue243;") != NULL;
+  if (ok) ok = strstr(rd, "\\red94\\green74\\blue18;") != NULL;
+  if (ok) ok = rtf_braces_ok(rl) && rtf_braces_ok(rd);
+  tpass(L"rtf-colortbl", ok);
+  free(rl);
+  free(rd);
+
+  /* 2. view-mode toggle keeps links/headings and syncs the button text */
+  if (!g_edit) {
+    int links = g_links.n, heads = g_heads.n, was = g_dark;
+    wchar_t btn[64] = { 0 };
+    toggle_theme();
+    GetWindowTextW(g_btnTheme, btn, 64);
+    ok = g_dark != was && !wcscmp(btn, g_dark ? L"Light" : L"Dark");
+    ok = ok && g_links.n == links && g_heads.n == heads;
+    tpass(L"view-toggle", ok);
+  } else tlog(L"theme: view-toggle SKIP (edit mode)");
+
+  /* 3. edit-mode toggle: default text color, dirty state, undo stack */
+  if (!g_edit) enter_edit();
+  SendMessageW(g_re, EM_SETMODIFY, FALSE, 0);
+  g_dirty = 0;
+  toggle_theme();
+  ok = re_default_color() == theme()->re_fg;
+  ok = ok && g_dirty == 0 && SendMessageW(g_re, EM_GETMODIFY, 0, 0) == 0;
+  tpass(L"edit-toggle-clean", ok);
+  {
+    LONG len0 = GetWindowTextLengthW(g_re);
+    LRESULT can0, name0, can1, name1;
+    int dirtyAfter, undoOk;
+    SendMessageW(g_re, EM_SETSEL, (WPARAM)len0, (LPARAM)len0);
+    SendMessageW(g_re, EM_REPLACESEL, TRUE, (LPARAM)L"x");
+    dirtyAfter = g_dirty == 1 && SendMessageW(g_re, EM_GETMODIFY, 0, 0) != 0;
+    can0 = SendMessageW(g_re, EM_CANUNDO, 0, 0);
+    name0 = SendMessageW(g_re, EM_GETUNDONAME, 0, 0);
+    toggle_theme();
+    can1 = SendMessageW(g_re, EM_CANUNDO, 0, 0);
+    name1 = SendMessageW(g_re, EM_GETUNDONAME, 0, 0);
+    ok = dirtyAfter && g_dirty == 1 && SendMessageW(g_re, EM_GETMODIFY, 0, 0) != 0;
+    ok = ok && re_default_color() == theme()->re_fg;
+    tpass(L"edit-toggle-dirty", ok);
+    /* PR-001: the recolor must not add an undo step; Ctrl+Z has to revert the text edit */
+    SendMessageW(g_re, EM_UNDO, 0, 0);
+    undoOk = GetWindowTextLengthW(g_re) == len0;
+    tpass(L"edit-undo-after-toggle", can0 == can1 && name0 == name1 && undoOk);
+    if (GetWindowTextLengthW(g_re) != len0) {   /* NBO-2: leave the buffer clean for WM_CLOSE */
+      SendMessageW(g_re, EM_SETSEL, (WPARAM)len0, (LPARAM)-1);
+      SendMessageW(g_re, EM_REPLACESEL, FALSE, (LPARAM)L"");
+    }
+    SendMessageW(g_re, EM_EMPTYUNDOBUFFER, 0, 0);
+    SendMessageW(g_re, EM_SETMODIFY, FALSE, 0);
+    g_dirty = 0;
+    update_title();
+  }
+
+  /* 4. a manual toggle wins over later WM_SETTINGCHANGE broadcasts; without one it follows the OS */
+  g_themeOverride = 1;
+  g_dark = !system_is_dark();
+  apply_theme(1);
+  { int before = g_dark;
+    SendMessageW(g_wnd, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+    tpass(L"settingchange-override", g_dark == before);
+  }
+  g_themeOverride = 0;
+  g_dark = !system_is_dark();
+  apply_theme(1);
+  SendMessageW(g_wnd, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
+  tpass(L"settingchange-follow", g_dark == system_is_dark());
+
+  /* 5. shade() clamps instead of overflowing */
+  tpass(L"shade-clamp", shade(RGB(200, 200, 200), 150) == RGB(255, 255, 255));
+
+  g_themeOverride = 0;
+  g_dark = system_is_dark();
+  apply_theme(1);
+}
+
 static void run_test(void) {
   tlog(L"links=%d heads=%d refs=%d foots=%d len=%d", g_links.n, g_heads.n, g_refs.n, g_foots.n, GetWindowTextLengthW(g_re));
   for (int k = 0; k < g_heads.n; k++) tlog(L"head[%d] '%ls' -> #%ls", k, g_heads.v[k].a, g_heads.v[k].b);
@@ -2835,6 +3129,7 @@ static void run_test(void) {
     SendMessageW(g_re, WM_LBUTTONDOWN, MK_LBUTTON, xy);
     SendMessageW(g_re, WM_LBUTTONUP, 0, xy);
   }
+  run_theme_test();
   tlog(L"--- end");
 }
 #endif
@@ -2852,6 +3147,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
   case WM_CREATE: {
     g_wnd = h;
+    g_dark = system_is_dark();
+    g_themeOverride = 0;
     g_fUi = mkfont(100, FW_NORMAL, L"Segoe UI");
     g_fBold = mkfont(100, FW_BOLD, L"Segoe UI");
     g_fSmall = mkfont(90, FW_NORMAL, L"Segoe UI");
@@ -2860,17 +3157,18 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     g_btnToggle = CreateWindowW(L"BUTTON", L"Edit", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, h, (HMENU)(INT_PTR)ID_TOGGLE, g_inst, NULL);
     g_btnOpen = CreateWindowW(L"BUTTON", L"Open", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, h, (HMENU)(INT_PTR)ID_OPEN, g_inst, NULL);
     g_btnSave = CreateWindowW(L"BUTTON", L"Save", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, h, (HMENU)(INT_PTR)ID_SAVE, g_inst, NULL);
+    g_btnTheme = CreateWindowW(L"BUTTON", g_dark ? L"Light" : L"Dark", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, h, (HMENU)(INT_PTR)ID_THEME, g_inst, NULL);
     g_tf[TF_BOLD] = mkfontx(110, FW_BOLD, 0, 0, L"Segoe UI");
     g_tf[TF_ITAL] = mkfontx(115, FW_SEMIBOLD, 1, 0, L"Georgia");
     g_tf[TF_STRIKE] = mkfontx(110, FW_SEMIBOLD, 0, 1, L"Segoe UI");
     g_tf[TF_MONO] = mkfontx(95, FW_BOLD, 0, 0, L"Consolas");
     g_tf[TF_SYM] = mkfontx(120, FW_NORMAL, 0, 0, L"Segoe UI Symbol");
     g_tf[TF_ICON] = g_tf[TF_SYM];
-    HWND tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
-                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, h, NULL, g_inst, NULL);
+    g_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, h, NULL, g_inst, NULL);
     for (int k = 0; k < NTOOLS; k++) {
       g_tools[k] = CreateWindowW(L"BUTTON", TOOLS[k].tip, WS_CHILD | BS_OWNERDRAW, 0, 0, 0, 0, h, (HMENU)(INT_PTR)TOOLS[k].id, g_inst, NULL);
-      if (tip) {
+      if (g_tip) {
         TTTOOLINFOW ti;
         memset(&ti, 0, sizeof ti);
         ti.cbSize = sizeof ti;
@@ -2878,13 +3176,24 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         ti.hwnd = h;
         ti.uId = (UINT_PTR)g_tools[k];
         ti.lpszText = (LPWSTR)TOOLS[k].tip;
-        SendMessageW(tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
       }
       SetWindowSubclass(g_tools[k], btn_proc, 1, 0);
+    }
+    if (g_tip) {
+      TTTOOLINFOW ti;
+      memset(&ti, 0, sizeof ti);
+      ti.cbSize = sizeof ti;
+      ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+      ti.hwnd = h;
+      ti.uId = (UINT_PTR)g_btnTheme;
+      ti.lpszText = (LPWSTR)L"Toggle dark mode (Ctrl+Shift+D)";
+      SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
     }
     SetWindowSubclass(g_btnToggle, btn_proc, 1, 0);
     SetWindowSubclass(g_btnOpen, btn_proc, 1, 0);
     SetWindowSubclass(g_btnSave, btn_proc, 1, 0);
+    SetWindowSubclass(g_btnTheme, btn_proc, 1, 0);
     g_re = CreateWindowExW(0, MSFTEDIT_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL | ES_DISABLENOSCROLL,
                            0, 0, 0, 0, h, (HMENU)(INT_PTR)ID_EDIT, g_inst, NULL);
     if (!g_re) { MessageBoxW(h, L"Could not create the RichEdit control.", APP_NAME, MB_ICONERROR); return -1; }
@@ -2892,10 +3201,10 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(g_re, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_LINK | ENM_DROPFILES);
     SendMessageW(g_re, EM_AUTOURLDETECT, 0, 0);
     SendMessageW(g_re, EM_SETTYPOGRAPHYOPTIONS, TO_ADVANCEDTYPOGRAPHY, TO_ADVANCEDTYPOGRAPHY);
-    SendMessageW(g_re, EM_SETBKGNDCOLOR, 0, RGB(255, 255, 255));
     SendMessageW(g_re, EM_SETEDITSTYLE, SES_HIDEGRIDLINES, SES_HIDEGRIDLINES);
     g_reProc = (WNDPROC)SetWindowLongPtrW(g_re, GWLP_WNDPROC, (LONG_PTR)re_proc);
     DragAcceptFiles(g_re, TRUE);
+    apply_theme(0);
     return 0;
   }
   case WM_SIZE:
@@ -2924,6 +3233,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (LOWORD(wp)) {
     case ID_TOGGLE: toggle_mode(); return 0;
+    case ID_THEME: toggle_theme(); SetFocus(g_re); return 0;
     case ID_OPEN: cmd_open(); SetFocus(g_re); return 0;
     case ID_SAVE: cmd_save(0); SetFocus(g_re); return 0;
     case ID_EDIT:
@@ -2954,6 +3264,14 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 #ifdef MDR_TEST
   case WM_APP + 1: run_test(); return 0;
 #endif
+  case WM_SETTINGCHANGE: {
+    const wchar_t *s = (const wchar_t *)lp;
+    if (g_re && !g_themeOverride && s && !wcscmp(s, L"ImmersiveColorSet")) {
+      int d = system_is_dark();
+      if (d != g_dark) { g_dark = d; apply_theme(1); }
+    }
+    break;                                    /* let DefWindowProcW see it too */
+  }
   case WM_SETFOCUS: SetFocus(g_re); return 0;
   case WM_CLOSE:
     if (confirm_discard()) DestroyWindow(h);
@@ -3014,6 +3332,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show) {
   ACCEL acc[] = {
     { FVIRTKEY | FCONTROL, 'O', ID_OPEN },
     { FVIRTKEY | FCONTROL, 'S', ID_SAVE },
+    { FVIRTKEY | FCONTROL | FSHIFT, 'D', ID_THEME },
   };
   HACCEL ha = CreateAcceleratorTableW(acc, (int)(sizeof acc / sizeof acc[0]));
   MSG m;
